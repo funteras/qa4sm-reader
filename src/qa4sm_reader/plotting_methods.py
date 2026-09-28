@@ -2052,6 +2052,9 @@ def aggregate_subplots(to_plot: dict, funct, **kwargs):
         n_col = globals.n_col_agg
         n_rows = int(np.ceil(sub_n / n_col))
         fig = plt.figure()
+        max_value = max(df.max().max() for df in to_plot.values())
+        min_value = min(df.min().min() for df in to_plot.values())
+        range_values = max_value - min_value
         for n, (bin_label, data) in enumerate(to_plot.items()):
             ax_left = (n % n_col + globals.ax_left)/n_col
             ax_bottom = (n_rows - (n//n_col) - 1 + globals.ax_bottom)/n_rows
@@ -2063,6 +2066,7 @@ def aggregate_subplots(to_plot: dict, funct, **kwargs):
                     .format(funct))
             funct(df=data, axis=ax, **kwargs)
             ax.set_title(bin_label, fontdict={"fontsize": globals.fontsize_label}) # because they are subheadings
+            ax.set_ylim(min_value-0.05*range_values, max_value+0.05*range_values) # Keeps ylim consistent across multiple subplots for better readability
             if n != 0: # empties extra legends
                 ax.legend([], [], frameon=False, fontsize=globals.fontsize_legend)
         fig.set_figheight(globals.boxplot_height_vertical*n_rows)
@@ -2112,6 +2116,7 @@ def _dict2df(to_plot_dict: dict, meta_key: str) -> pd.DataFrame:
 
 def add_cat_info(to_plot: pd.DataFrame, metadata_name: str) -> pd.DataFrame:
     """Add info (N, median value) to metadata category labels"""
+    to_plot = to_plot.dropna()
     groups = to_plot.groupby(metadata_name)["values"]  #
     counts = {}
     for name, group in groups:
@@ -2119,6 +2124,8 @@ def add_cat_info(to_plot: pd.DataFrame, metadata_name: str) -> pd.DataFrame:
 
     to_plot[metadata_name] = to_plot[metadata_name].apply(
         lambda x: x + "\nN: {}".format(counts[x]))
+
+    to_plot = to_plot.sort_values(metadata_name) #keeps category order the same across subplots
 
     return to_plot
 
@@ -2563,7 +2570,7 @@ def timeplot(
                             zorder=2, 
                             alpha=alpha)
         if mvaverage:
-            df_mva = df.resample(mva_window).mean()
+            df_mva = df.rolling(window=mva_window, min_periods=1, center=True).mean()
             mva_line, = ax.plot(df_mva.index, 
                             df_mva[col], 
                             color=unique_color, 
@@ -2584,7 +2591,7 @@ def timeplot(
         # CI
         if ci:
             if mvaverage:
-                ci_mva = ci[col].resample(mva_window).mean()
+                ci_mva = ci[col].rolling(window=mva_window, min_periods=1, center=True).mean()
                 ci_fill = ax.fill_between(ci_mva.index, ci_mva["lower"], ci_mva["upper"], 
                                         facecolor=unique_color, 
                                         edgecolor=None, 

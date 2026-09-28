@@ -227,9 +227,10 @@ status_replace = {
 def get_status_colors():
     # function to get custom cmap for calculation errors
     # limited to 14 different error entries to produce distinct colors
-    colors = list(colorcet.m_CET_L18(np.linspace(0.25,1,len(status)-2)))
-    colors.insert(0, (188/256, 206/256, 217/256, 1.0)) # #bcced9
-    colors.insert(0, (40/256, 0, 0, 1.0))
+    colors = list(colorcet.m_CET_L18(np.linspace(0.25,1,len(status)-1)))
+    blues = list(colorcet.m_CET_L12(np.linspace(0.25,1,len(status)-1)))
+    colors[0] = blues[0] # switching the first red color to a blue one with the same luminance
+    colors.insert(0, (0, 0, 0, 1.0)) #black
     cmap = cl.ListedColormap(colors=colors)
     return cmap
 
@@ -410,6 +411,7 @@ _metric_value_ranges = {  # from /qa4sm/validator/validation/graphics.py
     'slopeR': [None, None],
     'slopeURMSD': [None, None],
     'slopeBIAS': [None, None],
+    'n_gpi_was_used': [0,None],
     None: [0, None]
 }
 # mask values out of range

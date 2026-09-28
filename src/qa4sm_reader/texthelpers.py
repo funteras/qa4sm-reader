@@ -250,7 +250,7 @@ def smart_suptitle(fig, pad=globals.fontsize_title/1.5):
 
     return x, y
 
-def smart_suplabel(fig, axis, pad=globals.fontsize_label/2):
+def smart_suplabel(fig, axis, pad=globals.fontsize_label*0.75):
     """
     Compute position of suplabels centered according to axes.
 
