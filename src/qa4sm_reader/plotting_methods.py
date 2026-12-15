@@ -3,6 +3,7 @@
 Contains helper functions for plotting qa4sm results.
 """
 from logging import handlers
+from qa4sm_reader.globals import TC_METRICS
 from qa4sm_reader import globals
 from qa4sm_reader.exceptions import PlotterError
 from qa4sm_reader.handlers import ClusteredBoxPlotContainer, CWContainer
@@ -1491,33 +1492,52 @@ def boxplot(
 
     palette = get_palette_for(unique_combos)
     l_low, l_up = [], []
-
+    xlim, ylim = None, None
     for ax_i in range(n_axes): #determine which ax to draw on
         ax = axes[ax_i]
         ax_combos = unique_combos[ax_i*globals.n_boxplots_in_row:(ax_i+1)*globals.n_boxplots_in_row]
+
         for i, d in enumerate(ax_combos): #slice combos to obtain only combinations on axis
             data = values[values["dataset"]==d]
+            data.loc[:, "value"] = data.loc[:, "value"].replace([np.inf, -np.inf], np.nan)
             position = i
             if ci:
                 pos_lower = position - spacing
                 pos_upper = position + spacing
             color_cen = palette[ax_combos[i]] if new_coloring else "white"
             n_lines = len(ax.lines)
-            if len(data["value"]) == int(data["value"].isna().sum()):
-                raise PlotterError(f"There are no valid measurements for this metric ({label}) "
-                                "therefore the creation of a plot is skipped.")
 
-            cen = sns_custom_boxplot(data = data,
-                            x = "label",
-                            y = "value",
-                            positions = [position],
-                            color = color_cen,
-                            showfliers=False,
-                            widths=widths,
-                            ax=ax,
-                            orient="v",
-                            dodge=True,
-                            **kwargs)
+            # Skip combination if all values are NaN
+            if len(data["value"]) == int(data["value"].isna().sum()):
+                data = data.copy()
+                data["value"] = 0
+                cen = sns_custom_boxplot(data = data,
+                                x = "label",
+                                y = "value",
+                                positions = [position],
+                                color = color_cen,
+                                showfliers=False,
+                                widths=widths,
+                                ax=ax,
+                                orient="v",
+                                dodge=True,
+                                boxprops=dict(alpha=0),
+                                capprops=dict(alpha=0),
+                                whiskerprops=dict(alpha=0),
+                                medianprops=dict(alpha=0),
+                                **kwargs)
+            else:
+                cen = sns_custom_boxplot(data = data,
+                                x = "label",
+                                y = "value",
+                                positions = [position],
+                                color = color_cen,
+                                showfliers=False,
+                                widths=widths,
+                                ax=ax,
+                                orient="v",
+                                dodge=True,
+                                **kwargs)
             capsizing(cen, n_lines = n_lines)
 
             if ci:
@@ -1605,10 +1625,16 @@ def boxplot(
         ax.spines['right'].set_visible(False)
         ax.spines['top'].set_visible(False)
 
-        if len(ticks)>globals.no_growth_th_v:
+        if len(ticks) > globals.no_growth_th_v:
             ax.set_xlim(ticks[0]-(ticks[1]-ticks[0])/2, ticks[-1]+(ticks[-1]-ticks[-2])/2)
         else:
             ax.set_xlim((ticks[0]+ticks[-1])/2-(globals.no_growth_th_v+1)/2, (ticks[0]+ticks[-1])/2 +(globals.no_growth_th_v+1)/2)
+
+        # Set axis limits consistently across all subplots
+        if xlim is None:
+            xlim = ax.get_xlim()
+        else:
+            ax.set_xlim(xlim[0], xlim[1])
 
         if not ci:
             ax.legend([],[], fontsize=globals.fontsize_legend, loc=th.best_legend_pos_exclude_list(ax))
@@ -1703,6 +1729,7 @@ def barplot(
     ax.spines['right'].set_visible(False)
     ax.spines['top'].set_visible(False)
     ax.set_xticklabels(tick_labels, rotation=45)
+    ax.set_xlabel("")
 
     plt.ylabel(label, fontsize=globals.fontsize_label)
 
@@ -2052,9 +2079,12 @@ def aggregate_subplots(to_plot: dict, funct, **kwargs):
         n_col = globals.n_col_agg
         n_rows = int(np.ceil(sub_n / n_col))
         fig = plt.figure()
-        max_value = max(df.max().max() for df in to_plot.values())
-        min_value = min(df.min().min() for df in to_plot.values())
+        max_value = max(np.percentile(df.dropna().values,95) for df in to_plot.values())
+        min_value = min(np.percentile(df.dropna().values,5) for df in to_plot.values())
         range_values = max_value - min_value
+        axes = []
+        ax_ylim = []
+        ax_xlim = []
         for n, (bin_label, data) in enumerate(to_plot.items()):
             ax_left = (n % n_col + globals.ax_left)/n_col
             ax_bottom = (n_rows - (n//n_col) - 1 + globals.ax_bottom)/n_rows
@@ -2066,9 +2096,14 @@ def aggregate_subplots(to_plot: dict, funct, **kwargs):
                     .format(funct))
             funct(df=data, axis=ax, **kwargs)
             ax.set_title(bin_label, fontdict={"fontsize": globals.fontsize_label}) # because they are subheadings
-            ax.set_ylim(min_value-0.05*range_values, max_value+0.05*range_values) # Keeps ylim consistent across multiple subplots for better readability
             if n != 0: # empties extra legends
                 ax.legend([], [], frameon=False, fontsize=globals.fontsize_legend)
+            axes.append(ax)
+            ax_ylim.append(ax.get_ylim())
+            ax_xlim.append(ax.get_xlim())
+        for ax in axes:
+            ax.set_ylim(min(ax_ylim)[0], max(ax_ylim)[1])
+            ax.set_xlim(min(ax_xlim)[0], max(ax_xlim)[1])
         fig.set_figheight(globals.boxplot_height_vertical*n_rows)
         fig.set_figwidth(globals.boxplot_width_vertical*n_col)
 
@@ -2310,6 +2345,7 @@ def boxplot_metadata(
     meta_boxplot_min_samples=globals.metadata_min_samples,
     meta_boxplot_max_boxes=globals.metadata_max_boxes,
     aggr_boxplot_max_boxes=globals.aggregated_max_boxes,
+    group_to_ref: str = 'threshold',
     **bplot_kwargs,
 ) -> tuple:
     """
@@ -2345,6 +2381,14 @@ def boxplot_metadata(
     aggr_boxplot_max_boxes: int, optional
         Maximum number of boxes which will be created for aggregated subplots.
         If too many would be drawn, the plot is not created because representation would be overcrowded.
+    group_to_ref : str, default is 'treshold'
+        string that determines if metadata columns should be grouped by triple collocation reference
+        dataset. Only applicable to tc results.
+        'never': the columns never get grouped
+        'threshold': the columns get grouped when there are more than 10 columns
+        'always': the columns always get grouped
+        Example: Groups results for '0 with 1 and 2', '0 with 1 and 3' and '0 with 2 and 3' into one 
+        column called '0'
 
     Returns
     -------
@@ -2367,6 +2411,21 @@ def boxplot_metadata(
         nbins=nbins,
         min_size=meta_boxplot_min_samples,
     )
+    if ax_label in TC_METRICS.values():
+        if group_to_ref == "always" or (group_to_ref == 'threshold' and (len(df.columns)>=8)):
+            if type(to_plot) == dict:
+                for key, values in to_plot.items():
+                    grouped_data = {}
+                    digits = set(str(col)[0] for col in values.columns) #Would have to be changed when more than 10 datasets
+                    for digit in sorted(digits):
+                        cols = [col for col in values.columns if str(col).startswith(digit)]
+                        series_list = [values[col].dropna() for col in cols]
+                        grouped_data[digit] = pd.concat(series_list, ignore_index=True)
+                    to_plot[key] = pd.DataFrame(grouped_data)
+            elif type(to_plot) == pd.DataFrame:
+                if "Dataset" in to_plot.columns:
+                    to_plot["Dataset"] = [to_plot["Dataset"].iloc[i].split(" ")[0] for i, val in enumerate(to_plot["Dataset"])]
+
     if to_plot is None:
         raise PlotterError(
             "There are too few points per metadata to generate the boxplots. You can set 'min_size'"
@@ -2509,12 +2568,23 @@ def timeplot(
     # initialize plot
 
     fig = plt.figure(figsize=figsize, dpi=dpi)
-    fh = len(df.columns)*(globals.ts_pad+globals.ts_axh)+globals.ts_pad
-    fw = globals.ts_axw + 2*globals.ts_pad
     axes = []
-    for i in range(len(df.columns)):
-        y_low = 1-(i+1)*(globals.ts_pad+globals.ts_axh)/fh
-        axes.append(fig.add_axes([globals.ts_pad/fw, y_low, globals.ts_axw/fw, globals.ts_axh/fh]))
+    if len(df.columns) <= 6:
+        fh = len(df.columns)*(globals.ts_pad+globals.ts_axh)+globals.ts_pad
+        fw = globals.ts_axw + 2*globals.ts_pad
+        for i in range(len(df.columns)):
+            y_low = 1-(i+1)*(globals.ts_pad+globals.ts_axh)/fh
+            axes.append(fig.add_axes([globals.ts_pad/fw, y_low, globals.ts_axw/fw, globals.ts_axh/fh]))
+    else:
+        # if more than 6 combinations, increase number of columns
+        ax_per_col = 5
+        fh = ax_per_col * (globals.ts_pad+globals.ts_axh)+globals.ts_pad
+        n_col = (1+(len(df.columns)-1)//ax_per_col)
+        fw = n_col * (globals.ts_axw + globals.ts_pad) + globals.ts_pad #sqrt to reduce width per column with increasing columns
+        for i in range(len(df.columns)):
+            y_low = 1-(i%ax_per_col+1)*(globals.ts_pad+globals.ts_axh)/fh
+            x_left = ((globals.ts_pad + globals.ts_axw)*(i//ax_per_col) + globals.ts_pad)/fw
+            axes.append(fig.add_axes([x_left, y_low, globals.ts_axw/fw, globals.ts_axh/fh]))
 
     for i, col in enumerate(df.columns):
         ax = axes[i]
@@ -2610,7 +2680,7 @@ def timeplot(
 
         # styling
         ## limits
-        ax.set_xlim(df.index.min(),df.index.max())
+        ax.set_xlim(df.dropna().index.min(), df.dropna().index.max())
         ax.set_ylim(v_min-limpad, v_max+limpad)
         ## grid
         ax.grid(which='major', color='gray', linestyle='dotted', linewidth=0.8)
@@ -2620,13 +2690,29 @@ def timeplot(
         ## spines
         ax.spines['right'].set_visible(False)
         ax.spines['top'].set_visible(False)
-        if i==0 and (len(df.columns) > 1):
-            ax.tick_params(labelbottom=False, top=True, labeltop=True)
-        elif i not in [0, len(df.columns)-1]:
-            ax.tick_params(labelbottom=False)
+        if len(df.columns) <= 6:
+            if i==0 and (len(df.columns) > 1):
+                ax.tick_params(labelbottom=False, top=True, labeltop=True)
+            elif i not in [0, len(df.columns)-1]:
+                ax.tick_params(labelbottom=False)
+        else:
+            if i % ax_per_col == 0: # check if uppermost ax in column
+                ax.tick_params(labeltop=True, top=True, labelbottom=False)
+            elif (i % ax_per_col == ax_per_col-1) or (i == len(df.columns)-1): #check if lowest ax in col
+                ax.tick_params(labelbottom=True, bottom=True)
+            else:
+                ax.tick_params(labelbottom=False)
+
+            if i < ax_per_col:
+                ax.tick_params(left=True, labelleft=True)
+            elif i >= (n_col-1)*ax_per_col: # checks if ax in last column
+                ax.tick_params(labelleft=False, right=True, labelright=True)
+            else:
+                ax.tick_params(labelleft=False)
         ## legend (in this case also instead of a title)
-        ax.legend(loc=th.best_legend_pos_exclude_list(ax, forbidden_locs=globals.leg_loc_forbidden+[globals.leg_loc_dict["upper right"]]), 
-                  fontsize=globals.fontsize_legend)
+        ax.legend(loc=th.best_legend_pos_exclude_list(ax, 
+                                                      forbidden_locs=globals.leg_loc_forbidden+[globals.leg_loc_dict["upper right"]]), 
+                                                      fontsize=globals.fontsize_legend)
     # figstyling
     ## labels
     x, y = th.smart_suplabel(fig, axis="y")
@@ -2689,12 +2775,30 @@ def timeplot_status(
     status_dict = {key:{'name': globals.status[key], 'color': cls[i]} for i, key in enumerate(globals.status.keys())}
     # initialize plot
     fig = plt.figure(figsize=figsize, dpi=dpi)
-    fh = len(df.columns)*(globals.ts_pad+globals.ts_axh)+globals.ts_pad
-    fw = globals.ts_axw + 2*globals.ts_pad
     axes = []
-    for i in range(len(df.columns)):
-        y_low = 1-(i+1)*(globals.ts_pad+globals.ts_axh)/fh
-        axes.append(fig.add_axes([globals.ts_pad/fw, y_low, globals.ts_axw/fw, globals.ts_axh/fh]))
+    if len(df.columns) <= 10:
+        fh = len(df.columns)*(globals.ts_pad+globals.ts_axh)+globals.ts_pad
+        fw = globals.ts_axw + 2*globals.ts_pad
+        for i in range(len(df.columns)):
+            y_low = 1-(i+1)*(globals.ts_pad+globals.ts_axh)/fh
+            axes.append(fig.add_axes([globals.ts_pad/fw, 
+                                      y_low, 
+                                      globals.ts_axw/fw, 
+                                      (globals.ts_axh-globals.ts_pad*(len(df.columns)-5)/5 if len(df.columns) > 5 else globals.ts_axh)/fh]))
+    else:
+        # if more than 10 combinations, increase number of columns
+        ax_per_col = 10
+        fh = ax_per_col * (globals.ts_pad+globals.ts_axh)+globals.ts_pad
+        n_col = (1+(len(df.columns)-1)//ax_per_col)
+        fw = n_col * (globals.ts_axw + globals.ts_pad) + globals.ts_pad #sqrt to reduce width per column with increasing columns
+        for i in range(len(df.columns)):
+            y_low = 1-(i%ax_per_col+1)*(globals.ts_pad+globals.ts_axh)/fh
+            x_left = ((globals.ts_pad + globals.ts_axw)*(i//ax_per_col) + globals.ts_pad)/fw
+            axes.append(fig.add_axes([x_left, 
+                                      y_low, 
+                                      globals.ts_axw/fw, 
+                                      (globals.ts_axh-globals.ts_pad*(ax_per_col-5)/5 if ax_per_col > 5 else globals.ts_axh)/fh]))
+
     for i, col in enumerate(df.columns):
         ax = axes[i]
         
@@ -2723,19 +2827,41 @@ def timeplot_status(
         ax.spines['top'].set_visible(False)
         ax.tick_params(left=False, labelleft=False)
         ax.xaxis_date()
-        if i==0:
-            ax.tick_params(bottom=False, labelbottom=False, top=True, labeltop=True)
-        elif i not in [0, len(df.columns)-1]:
-            ax.tick_params(labelbottom=False)
+        if len(df.columns) <= 10:
+            if i==0 and (len(df.columns) > 1):
+                ax.tick_params(labelbottom=False, top=True, labeltop=True)
+            elif i not in [0, len(df.columns)-1]:
+                ax.tick_params(labelbottom=False)
+        else:
+            if i % ax_per_col == 0: # check if uppermost ax in column
+                ax.tick_params(labeltop=True, top=True, labelbottom=False)
+            elif (i % ax_per_col == ax_per_col-1) or (i == len(df.columns)-1): # check if lowermost ax in column
+                ax.tick_params(labelbottom=True, bottom=True)
+            else:
+                ax.tick_params(labelbottom=False)
+            ax.tick_params(left=False, labelleft=False, labelright=False, right=False)
+
         ## legend (in this case also instead of a title)
-        handles = []
-        for code in np.unique(df[col].values):
-            handles.append(Patch(color=status_dict[code]["color"], label=f"{code} : {status_dict[code]["name"]}"))
-        leg = ax.legend(handles=handles, 
-                        loc="upper left", 
-                        fontsize=globals.fontsize_legend, 
-                        title='TC-Metrics\n'+col.replace('\n', " ") if (len(col)>5) else col, 
-                        title_fontsize=globals.fontsize_legend)
+        leg = ax.legend(handles=[Line2D([0],[0], visible=False)], 
+                    labels=['TC-Metrics\n'+col.replace('\n', " ") if (len(col)>5) else col],
+                    loc="upper left", 
+                    handlelength=0,
+                    handletextpad=0,
+                    fontsize=globals.fontsize_legend, 
+                    title_fontsize=globals.fontsize_legend)
+        
+        if i == len(df.columns)-1:
+            ax.add_artist(leg)
+            handles = []
+            for code in np.unique(df):
+                handles.append(Patch(color=status_dict[code]["color"], label=f"{code} : {status_dict[code]["name"]}"))
+
+            leg_stat = ax.legend(handles=handles,
+                loc="lower right",
+                fontsize=globals.fontsize_legend, 
+                title_fontsize=globals.fontsize_legend)
+
+
         leg._legend_box.align = "left"
 
     return fig, axes

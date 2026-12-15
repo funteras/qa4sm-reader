@@ -128,19 +128,24 @@ class QA4SMPlotter:
         ref_meta, mds_meta, other_meta, _, sref_meta = Var.get_varmeta()
         ds_parts = []
         id, meta = mds_meta
-        if tc:
-            id, meta = other_meta  # show name of the OTHER dataset
-        if short_caption:
+        if short_caption and not tc:
             ds_parts.append(
                 f"{ref_meta[0]} & {id}")
+        elif short_caption and tc:
+            d = th.get_dataset_dict(Var, type="name")
+            d.pop(Var.metric_ds[0])
+            ds_parts.append(f"{Var.metric_ds[0]} with {list(d.keys())[0]} and {list(d.keys())[-1]}")
+        elif tc:
+            # Append calculation reference dataset for clearer naming
+            d = th.get_dataset_dict(Var, type="name")
+            d.pop(Var.metric_ds[0])
+            ds_parts.append('Other Data: {} & {}'.format(
+                list(d.keys())[0], list(d.keys())[-1]))
         else:
             ds_parts.append('Datasets: {} & {}'.format(
                 ref_meta[0], id))
         capt = '\n and \n'.join(ds_parts)
 
-        if tc:
-            # Append calculation reference dataset for clearer naming
-            capt = 'Other Data:\n' + capt
         return capt
 
     @staticmethod
@@ -162,16 +167,20 @@ class QA4SMPlotter:
 
         parts = []
         ref, mds, other, _, sref = Var.get_varmeta()
-        d = th.get_dataset_dict(Var) # Appends version number to pretty name if needed
+        d = th.get_dataset_dict(Var, type="name") # Appends version number to pretty name if needed
         if type in ['mapplot_basic', 'timeplot_meta']:
-            parts.extend([d[mds[0]]])
+            parts.extend([d[Var.metric_ds[0]]])
             parts.extend([d[ref[0]]])
+        elif type in ["mapplot_bias"]:
+            # To adhere to calculation order
+            parts.extend([d[ref[0]]])
+            parts.extend([d[Var.metric_ds[0]]])
         elif type in ['boxplot_tc', 'timeplot_tc', 'boxplot_tc_spatial']:
-            parts.extend([d[mds[0]]])
+            parts.extend([d[Var.metric_ds[0]]])
         elif type == 'mapplot_tc':
-            parts.extend([d[mds[0]]])
-            for dss in Var.other_dss:
-                parts.extend([d[dss[0]]])
+            parts.extend([d[Var.metric_ds[0]]])
+            d.pop(Var.metric_ds[0])
+            parts.extend([list(d.values())[0], list(d.values())[-1]])
 
         return parts
 
@@ -197,6 +206,7 @@ class QA4SMPlotter:
             'Intercomparison of spatial {} for {}',
             'mapplot_basic':
             '{} for {} with {}',
+            'mapplot_bias':'{} for {} - {}',
             'mapplot_tc': '{} for {} with {} and {}',
             'metadata':
             'Intercomparison of {} by {}',
@@ -234,15 +244,15 @@ class QA4SMPlotter:
             'boxplot_tc': 'boxplot_{}_for_{}-{}',
             'boxplot_tc_spatial': 'boxplot_spatial_{}_for_{}-{}',
             'mapplot_double': 'overview_{}-{}_and_{}-{}_{}',
-            'mapplot_tc': 'overview_{}-{}_and_{}-{}_and_{}-{}_{}_for_{}-{}',
+            'mapplot_tc': 'overview_{}-{}_with_{}-{}_and_{}-{}_{}',
             'metadata': 'boxplot_{}_metadata_{}',
             'timeplot_basic': 'tsplot_{}',
             'timeplot_tc': 'tsplot_{}_for_{}-{}',
             'table': 'statistics_table',
             'timeplot_meta': 'overview_{}-{}_and_{}-{}_{}',
             'timeplot_meta_tc': 'overview_{}-{}_and_{}-{}_and_{}-{}_{}',
-            'timeplot_bar': 'barplot_status_{}-{}_and_{}-{}',
-            'timeplot_bar_tc': 'barplot_tc_status_{}-{}_and_{}-{}_and_{}-{}',
+            'timeplot_bar': 'barplot_{}_{}-{}_and_{}-{}',
+            'timeplot_bar_tc': 'barplot_tc_{}_{}-{}_with_{}-{}_and_{}-{}',
             'timeplot_status': 'tsplot_status'
         }
 
@@ -285,6 +295,7 @@ class QA4SMPlotter:
         """
         name = self._filenames_lut(type=type)
         ref_meta, mds_meta, other_meta, _, sref_meta = Var.get_varmeta()
+        d = th.get_dataset_dict(Var, type="filename")
         # fetch parts of the name for the variable
         if type in ["barplot_basic", "mapplot_status"]:
             parts = []
@@ -292,16 +303,18 @@ class QA4SMPlotter:
         elif type not in ["mapplot_tc", "mapplot_double"]:
             parts = [Var.metric]
             if mds_meta:
-                parts.extend([mds_meta[0], mds_meta[1]['short_name']])
+                parts.extend([mds_meta[0], d[mds_meta[0]]])
         else:
-            parts = [ref_meta[0], ref_meta[1]['short_name']]
+            parts = []
             if type == "mapplot_tc":
+                parts.extend([Var.metric_ds[0], d[Var.metric_ds[0]]])
                 # necessary to respect old naming convention
-                for dss in Var.other_dss:
-                    parts.extend([dss[0], dss[1]['short_name']])
-                parts.extend(
-                    [Var.metric, mds_meta[0], mds_meta[1]['short_name']])
-            parts.extend([mds_meta[0], mds_meta[1]['short_name'], Var.metric])
+                d.pop(Var.metric_ds[0])
+                parts.extend([list(d.keys())[0], list(d.values())[0], list(d.keys())[-1], list(d.values())[-1], Var.metric])
+            
+            else:
+                parts.extend([ref_meta[0], d[ref_meta[0]]])
+                parts.extend([mds_meta[0], d[mds_meta[0]], Var.metric])
 
         name = name.format(*parts)
         if period:
@@ -312,6 +325,7 @@ class QA4SMPlotter:
     def _yield_values(
         self,
         metric: str,
+        img: QA4SMImg = None,
         tc: bool = False,
         stats: bool = True,
         mean_ci: bool = True,
@@ -340,11 +354,14 @@ class QA4SMPlotter:
             variable corresponding to the dataframe
         ci: pd.DataFrame with "upper" and "lower" CI
         """
+        if img is not None:
+            self.img = img
         Vars = self.img._iter_vars(type="metric",
                                    filter_parms={"metric": metric})
 
         if metric in globals.TC_METRICS:
-            Vars = filter_out_self_combination_tcmetric_vars(Vars)
+            Vars = Vars
+            tc = True
 
         for n, Var in enumerate(Vars):
             values = Var.values[Var.varname]
@@ -422,12 +439,15 @@ class QA4SMPlotter:
         parts = [globals._metric_name[metric]]
         label = "{}".format(*parts)
         figsize = [globals.boxplot_width_vertical, globals.boxplot_height_vertical]
-        fig, ax = plm.boxplot(
-            df=df,
-            ci=ci,
-            label=label,
-            figsize=figsize,
-        )
+        try:
+            fig, ax = plm.boxplot(
+                df=df,
+                ci=ci,
+                label=label,
+                figsize=figsize,
+            )
+        except PlotterError as e:
+            print(f"Error in data for {metric}: {e}")
         if not Var:
             # when we only need reference dataset from variables (i.e. is the same):
             for Var in self.img._iter_vars(type="metric",
@@ -435,7 +455,9 @@ class QA4SMPlotter:
                 Var = Var
                 break
         if not type == "metadata":
-            title = self.create_title(Var, type=type, period=period)
+            title = self.create_title(Var, 
+                                        type=type, 
+                                        period=period)
             th.set_wrapped_title(fig, ax[0], title)
 
         # Legendentries for Datasets
@@ -570,7 +592,10 @@ class QA4SMPlotter:
         for df, Var, var_ci in self._yield_values(metric=metric, short_caption=False):
             values.append(df)
             if var_ci is not None:
-                ci[f"{Var.ref_ds[0]} & {Var.metric_ds[0]}"] = var_ci
+                if metric == "BIAS":
+                    ci[f"{Var.ref_ds[0]} - {Var.metric_ds[0]}"] = var_ci
+                else:
+                    ci[f"{Var.ref_ds[0]} & {Var.metric_ds[0]}"] = var_ci
 
         # handle empty results
         if not values:
@@ -581,6 +606,8 @@ class QA4SMPlotter:
             values = values.reset_index().melt(id_vars = ["lat", "lon", "gpi"], var_name = "label", value_name="value").sort_values("label")
         elif val_type in ["spatial"]:
             values = values.reset_index().melt(id_vars = "date_time", var_name = "label", value_name="value").sort_values("label")
+        if metric == "BIAS":
+            values["label"] = [val.replace("&", "-") for val in values["label"]]
         values["dataset"] = [values["label"][i].split("\n")[0].replace("Datasets: ", "") for i in values.index]
 
         # create plot
@@ -660,8 +687,13 @@ class QA4SMPlotter:
                 df = df.reset_index().melt(id_vars = ["lat", "lon", "gpi"], var_name = "label", value_name="value").sort_values("label")
             elif val_type in ["spatial"]:
                 df = df.reset_index().melt(id_vars = "date_time", var_name = "label", value_name="value").sort_values("label")
-        # df["dataset"] = f"{Var.ref_ds[0]} & {Var.metric_ds[0]}"
-            df["dataset"] = [df["label"][i].split("\n")[0]+df["label"][i].split("\n")[1].replace("Datasets: ", " ") for i in df.index]
+            d = th.get_dataset_dict(Var, type="name")
+            d.pop(Var.metric_ds[0])
+            if " & " in df["label"][0]:
+                first_ds = [(df["label"][i]).split(" & ")[0][-1] for i in range(len(df["label"]))]
+                second_ds =[(df["label"][i]).split(" & ")[1][0] for i in range(len(df["label"]))]
+            df["dataset"] = [f"{Var.metric_ds[0]} with {f} and {s}" for f, s in zip(first_ds, second_ds)]
+            # df["dataset"] = [df["label"][i].split("\n")[0]+df["label"][i].split("\n")[1].replace("Datasets: ", " ") for i in df.index]
             # Because the plots have to be generated in comparions with each pair of other data in tc so ifthere are 5 datasets i calculate the tc for 1 with 0-2, 0-3, 0-4
             # values are all Nan or NaNf - not plotted
             if np.isnan(df["value"].to_numpy()).all():
@@ -742,27 +774,31 @@ class QA4SMPlotter:
                                      Var=Var)
 
             if type == "barplot_basic" or type == "timeplot_bar":
-                d = th.get_dataset_dict(Var)
-                parts = parse("{metric}_between_{ref_id:d}-{ref_ds}_and_{sat_id0:d}-{sat_ds0}", Var.varname)
-                save_name = self._filenames_lut('timeplot_bar').format(parts["ref_id"],
-                                                                        parts["ref_ds"], 
-                                                                        parts["sat_id0"],
-                                                                        parts["sat_ds0"],
-                                                                        parts["metric"])
-                if period:
-                    save_name = f'{period}_{save_name}'
+                d = th.get_dataset_dict(Var, type="filename")
+                save_name = self._filenames_lut('timeplot_bar').format(metric,
+                                                                       list(d.keys())[0], 
+                                                                       list(d.values())[0],
+                                                                        list(d.keys())[-1], 
+                                                                        list(d.values())[-1])
+
             elif type == "timeplot_bar_tc": #if tc meta
-                d = th.get_dataset_dict(Var)
-                parts = parse("{metric}_between_{ref_id:d}-{ref_ds}_and_{sat_id0:d}-{sat_ds0}_and_{sat_id1:d}-{sat_ds1}", Var.varname)
-                save_name = self._filenames_lut('timeplot_bar_tc').format(parts["ref_id"],
-                                                                        parts["ref_ds"], 
-                                                                        parts["sat_id0"],
-                                                                        parts["sat_ds0"], 
-                                                                        parts["sat_id1"],
-                                                                        parts["sat_ds1"],
-                                                                        parts["metric"])
-                if period:
-                    save_name = f'{period}_{save_name}'
+                d = th.get_dataset_dict(Var, type="filename")
+                parts = [metric]
+                if metric == "status":
+                    parts.extend([Var.ref_ds[0], d[Var.ref_ds[0]]])
+                    d.pop(Var.ref_ds[0])
+                    parts.extend([list(d.keys())[0], list(d.values())[0], list(d.keys())[-1], list(d.values())[-1]])
+                    save_name = self._filenames_lut('timeplot_bar_tc').format(*parts)
+                else:
+                    # So that it is clear which dataset the results refer to
+                    parts.extend([Var.metric_ds[0], d[Var.metric_ds[0]]])
+                    # necessary to respect old naming convention
+                    d.pop(Var.metric_ds[0])
+                    parts.extend([list(d.keys())[0], list(d.values())[0], list(d.keys())[-1], list(d.values())[-1]])
+                                
+                    save_name = self._filenames_lut('timeplot_bar_tc').format(*parts)
+            if period:
+                save_name = f'{period}_{save_name}'
 
             if save_files:
                 fnames.extend(self._save_plot(save_name, out_types=out_types))
@@ -890,7 +926,7 @@ class QA4SMPlotter:
                                              period=period)
         elif Var.g == 'pairwise' or Var.g == 'pairwise_stability':
             title = self.create_title(Var=Var,
-                                      type='mapplot_basic',
+                                      type='mapplot_basic' if metric != "BIAS" else "mapplot_bias",
                                       period=period)
             save_name = self.create_filename(Var,
                                              type='mapplot_double',
@@ -952,9 +988,13 @@ class QA4SMPlotter:
         _, _, _, scl_meta, sref_meta = Var.get_varmeta()
         parts = [globals._metric_name[metric]]
         label = "{}".format(*parts)
-        
         if metric=="status":
-            figsize = (globals.ts_figwidth, globals.ts_figheight_per_ax*3/5*len(df.columns))
+            if len(df.columns) <= 10:
+                figsize = (globals.ts_figwidth, 4/5*globals.ts_figheight_per_ax*np.sqrt(len(df.columns)))
+            else:
+                ax_per_col = 10
+                n_col = (1+(len(df.columns)-1)//ax_per_col)
+                figsize = (globals.ts_figwidth*n_col**(1/2.5), 4/5*globals.ts_figheight_per_ax * np.sqrt(ax_per_col))
             fig, ax = plm.timeplot_status(
             metric=metric,
             df=df,
@@ -963,7 +1003,12 @@ class QA4SMPlotter:
             label=label,
             figsize=figsize)
         else:
-            figsize = (globals.ts_figwidth, globals.ts_figheight_per_ax*len(df.columns))
+            if len(df.columns) <= 6:
+                figsize = (globals.ts_figwidth, globals.ts_figheight_per_ax*len(df.columns))
+            else:
+                ax_per_col = 5
+                n_col = (1+(len(df.columns)-1)//ax_per_col)
+                figsize = (globals.ts_figwidth*np.sqrt(n_col), globals.ts_figheight_per_ax * ax_per_col)
             fig, ax = plm.timeplot(
                 metric=metric,
                 df=df,
@@ -981,13 +1026,15 @@ class QA4SMPlotter:
                 break
         if not type == "metadata":
             title = self.create_title(Var, type=type, period=period)
-            th.set_wrapped_title(fig, ax[0], title)
+            th.set_wrapped_title(fig, ax[0], title, use_suptitle=True)
 
         # Legendentries for Datasets
         fig, ax[0] = th.append_legend_title(fig, 
-                                            ax[0], 
+                                            ax[-1] if metric=="status" else ax[0], 
                                             Var, 
-                                            loc=th.best_legend_pos_exclude_list(ax[0], forbidden_locs=globals.leg_loc_forbidden+[globals.leg_loc_dict["upper right"]]))
+                                            loc="lower right" if metric=="status" else 
+                                            th.best_legend_pos_exclude_list(ax[0], 
+                                                                            forbidden_locs=globals.leg_loc_forbidden+[globals.leg_loc_dict["upper right"]]))
 
         if globals.draw_logo: # Why does it do that for every axis
             plm.add_logo_to_figure(fig=fig)
@@ -1088,7 +1135,10 @@ class QA4SMPlotter:
                                                   tc=True if metric in globals.TC_METRICS else False):
             values.append(df)
             if var_ci is not None:
-                ci[f"{Var.ref_ds[0]} & {Var.metric_ds[0]}"] = var_ci
+                if metric == "BIAS":
+                    ci[f"{Var.ref_ds[0]} - {Var.metric_ds[0]}"] = var_ci
+                else:
+                    ci[f"{Var.ref_ds[0]} & {Var.metric_ds[0]}"] = var_ci
 
         # handle empty results
         if not values:
@@ -1096,9 +1146,9 @@ class QA4SMPlotter:
         # put all Variables in the same dataframe
         values = pd.concat(values, axis=1)
         values.columns = [col.split("\n")[0].replace("Datasets: ", "") for col in values.columns]
-
-
-
+        if metric == "BIAS":
+            values.columns = values.columns.str.replace("&","-")
+            
         fig, ax = self._timeplot_definition(metric=metric,
                                            df=values,
                                            type='timeplot_basic',
@@ -1182,7 +1232,7 @@ class QA4SMPlotter:
         for id, values in metric_tc.items():
             dfs, Var = values
             df = pd.concat(dfs, axis=1)
-            df.columns = [col.split("\n")[0] + col.split("\n")[1].replace("Datasets: ", " ") for col in df.columns]
+            df.columns = [col.split("\n")[0] for col in df.columns]
 
             if np.isnan(df.iloc[:,0].to_numpy()).all():
                 continue

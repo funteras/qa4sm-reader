@@ -9,6 +9,7 @@ from shapely.geometry import Polygon
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import re
 
 from typing import Union
 from warnings import warn
@@ -24,7 +25,8 @@ class QA4SMComparison:
     def __init__(self,
                  paths: Union[list, str],
                  extent: tuple = None,
-                 get_intersection: bool = True) -> None:
+                 get_intersection: bool = True,
+                 val_type:str = "temporal") -> None:
         """
         Initialise the QA4SMImages from the paths to netCDF files specified
 
@@ -37,6 +39,8 @@ class QA4SMComparison:
             (min_lon, max_lon, min_lat, max_lat)
         get_intersection : bool, default is True
             Whether to get the intersection or union of the two spatial exents
+        val_type : str, default is "temporal"
+            Type of validation that is used in comparison. Can be "temporal" or "spatial". 
 
         Attributes
         ----------
@@ -47,11 +51,13 @@ class QA4SMComparison:
         """
         self.paths = paths
         self.extent = extent
+        self.val_type = val_type
 
         self.compared = self._init_imgs(extent=extent,
                                         get_intersection=get_intersection)
         self.ref = self._check_ref()
         self.union = not get_intersection
+        
 
     def _init_imgs(self,
                    extent: tuple = None,
@@ -79,7 +85,7 @@ class QA4SMComparison:
             if isinstance(self.paths, list):
                 self.paths = self.paths[0]
 
-            img = QA4SMImg(self.paths, extent=extent, empty=True)
+            img = QA4SMImg(self.paths, extent=extent, empty=True, val_type=self.val_type)
             if not len(img.datasets.others) > 1:
                 raise ComparisonError(
                     "A single validation was initialized, with a single "
@@ -92,7 +98,7 @@ class QA4SMComparison:
         for n, path in enumerate(self.paths):
             if extent:
                 try:
-                    img = QA4SMImg(path, extent=extent, empty=True)
+                    img = QA4SMImg(path, extent=extent, empty=True, val_type=self.val_type)
                     compared.append(img)
                 except SpatialExtentError as e:
                     e.message = "One of the initialised validation result files has no points in the " \
@@ -102,7 +108,7 @@ class QA4SMComparison:
             else:
                 # save the state 'union' or 'intersection' to a class attribute
                 self.union = True
-                img = QA4SMImg(path, empty=True)
+                img = QA4SMImg(path, empty=True, val_type=self.val_type)
 
                 compared.append(img)
 
@@ -364,35 +370,41 @@ class QA4SMComparison:
         for i, img in enumerate(self.compared):
             for Var in img._iter_vars(type="metric",
                                       filter_parms={"metric": metric}):
-                var_cis = []
-                id = i
-                varname = Var.varname
-                data = img._ds2df(varnames=[varname])[varname]
-                if not Var.is_CI:
-                    if self.single_image:
-                        id = n
-                    col_name = "Val{}: {} ".format(
-                        id,
-                        QA4SMPlotter._box_caption(Var,
-                                                  short_caption=True))
-                    data = data.rename(col_name)
-                    varnames["varlist"].append(data)
-                    n += 1
-                    # get CIs too, if present
-                    for CI_Var in img._iter_vars(type="ci",
-                                                 filter_parms={
-                                                     "metric": metric,
-                                                     "metric_ds": Var.metric_ds
-                                                 }):
-                        # a bit of necessary code repetition
-                        varname = CI_Var.varname
-                        data = img._ds2df(varnames=[varname])[varname]
-                        col_name = CI_Var.bound
+                if Var.ref_ds[0] != 0:  # skip if not the reference dataset
+                    continue
+                else:
+                    var_cis = []
+                    id = i
+                    varname = Var.varname
+                    data = img._ds2df(varnames=[varname])[varname] if self.val_type == "temporal" else img._ds2df(varnames=[varname])["date_time"][varname]
+                    if not Var.is_CI:
+                        if self.single_image:
+                            id = n
+                        col_name = "Val{}: {}".format(
+                            id,
+                            QA4SMPlotter._box_caption(Var,
+                                                    short_caption=True))
                         data = data.rename(col_name)
-                        var_cis.append(data)
+                        varnames["varlist"].append(data)
+                        n += 1
+                        # get CIs too, if present
+                        for CI_Var in img._iter_vars(type="ci",
+                                                    filter_parms={
+                                                        "metric": metric,
+                                                        "metric_ds": Var.metric_ds
+                                                    }):
+                            # a bit of necessary code repetition
+                            if CI_Var.ref_ds[0] != 0:  # skip if not the reference dataset
+                                continue
+                            else:
+                                varname = CI_Var.varname
+                                data = img._ds2df(varnames=[varname])[varname] if self.val_type == "temporal" else img._ds2df(varnames=[varname])["date_time"][varname]
+                                col_name = CI_Var.bound
+                                data = data.rename(col_name)
+                                var_cis.append(data)
 
-                if var_cis:
-                    varnames["ci_list"].append(var_cis)
+                    if var_cis:
+                        varnames["ci_list"].append(var_cis)
 
         return varnames
 
@@ -495,26 +507,30 @@ class QA4SMComparison:
 
         if self.overlapping:
             diff = pair_df.iloc[:, 0] - pair_df.iloc[:, 1]
-            diff = diff.rename("Val0 - Val1 (common points)")
+            diff = diff.rename("Val0 - Val1\n(common points)")
             pair_df = pd.concat([pair_df, diff], axis=1)
         if add_stats:
             pair_df = self.rename_with_stats(pair_df)
 
         if return_cis and var_data["ci_list"]:
 
-            cis_dfs = []
-            for var_cis in var_data["ci_list"]:
+            cis_dfs = {}
+            names = [col.split("\n")[0] for col in pair_df.columns]
+            for i, var_cis in enumerate(var_data["ci_list"]):
                 cis_subset = self.subset_with_extent(var_cis)
                 ci_df = self._handle_multiindex(cis_subset)
-                cis_dfs.append(ci_df)
+                cis_dfs[names[i]] = ci_df
+            if self.overlapping:
+                diff_ci = cis_dfs[names[0]] - cis_dfs[names[1]]
+                cis_dfs[names[-1]] = diff_ci
 
             return pair_df, cis_dfs
 
         elif return_cis and not var_data["ci_list"]:
-            return pair_df, None
+            return pair_df, {}
 
         else:
-            return pair_df
+            return pair_df, {}
 
     def perform_checks(self, overlapping=False, union=False, pairwise=False):
         """Performs selected checks and throws error is they're not passed"""
@@ -560,7 +576,8 @@ class QA4SMComparison:
             units = glob._metric_description[metric].format(
                 glob.get_metric_units(ref))
             description = glob._metric_name[metric] + units
-            medians = self._get_pairwise(metric).median()
+            df, ci = self._get_pairwise(metric)
+            medians = df.median()
             # a bit of a hack here
             table[description] = [
                 medians.iloc[0], medians.iloc[1], medians.iloc[0] - medians.iloc[1]
@@ -590,8 +607,7 @@ class QA4SMComparison:
         self.perform_checks(pairwise=True)
         #df, ci = self._get_pairwise(metric=metric, return_cis=True)
         #CI was turned off when multi-combo was introduced
-        df = self._get_pairwise(metric=metric, return_cis=False)
-        ci = None
+        df, ci = self._get_pairwise(metric=metric, return_cis=True)
         # prepare axis name
         Metric = QA4SMMetric(metric)
         ref_ds = self.ref['short_name']
@@ -599,30 +615,63 @@ class QA4SMComparison:
             glob.get_metric_units(ref_ds))
         figwidth = glob.boxplot_width * (len(df.columns) + 1)
         figsize = [figwidth, glob.boxplot_height]
-        df = df.reset_index().melt(id_vars = ["lat", "lon", "gpi"], var_name = "label", value_name="value").sort_values("label")
-        df["validation"] = [df["label"][i].split("Val")[1][:1] if len(df["label"][i].split("Val")) == 2 else f'{df["label"][i].split("Val")[1][:1]} - {df["label"][i].split("Val")[2][:1]}' for i in df.index]
+        id_vars = ["lat", "lon", "gpi"] if self.val_type in ["temporal"] else "date_time"
+        
+        df = df.reset_index().melt(id_vars=id_vars, var_name="label", value_name="value")
+        
+        if metric == "BIAS":
+            df["label"] = [val.replace("&", "-") for val in df["label"]]
+            ci = {k.replace("&", "-"): v for k, v in ci.items()} if ci else None
+            
+        # Extract all characters following "Val" and join with " - " (works for 1, 2, or more occurrences)
+        df["validation"] = [lbl.split("\n")[0] for lbl in df["label"]]
         fig, axes = plm.boxplot(
             df,
             ci=ci,
-            label="{} {}".format(Metric.pretty_name, um),
+            label=f"{Metric.pretty_name}{f' {um}' if um else ''}",
             figsize=figsize,
         )
         # titles for the plot
-        fonts = {"fontsize": 12}
-        title_plot = "Comparison of {} {}\nagainst the reference {}".format(
-            Metric.pretty_name, um, self.ref["pretty_title"])
-        axes[0].set_title(title_plot, pad=glob.title_pad, **fonts)
+        title_plot = "Comparison of {} {} against the reference {}".format(
+            Metric.pretty_name, um, th.get_dataset_dict(next(self.compared[0]._iter_vars()))[self.compared[0].datasets.ref_id])
+        th.set_wrapped_title(fig, axes[0], title_plot)
 
+        handles, labels = [],[]
+        legtitle = [f"(Ref.) {self.compared[0].datasets.ref_id}: {th.get_dataset_dict(next(self.compared[0]._iter_vars()))[self.compared[0].datasets.ref_id]}"]
+        if self.single_image:
+            for i, img in enumerate(self.compared):
+                for i, Var in enumerate(img._iter_vars(type="metric", filter_parms={"metric": metric})):
+                    if Var.ref_ds[0] != 0:  # skip if not the reference dataset
+                        continue
+                    else:
+                        legtitle.append(f"(Val{i}) {Var.metric_ds[0]}: {th.get_dataset_dict(Var)[Var.metric_ds[0]]}")
+        else:
+            for i, img in enumerate(self.compared):
+                for Var in img._iter_vars(type="metric", filter_parms={"metric": metric}):
+                    if Var.ref_ds[0] != 0:  # skip if not the reference dataset
+                        continue
+                    else:
+                        legtitle.append(f"(Val{i}) {Var.Datasets.metric_ds[0]}: {th.get_dataset_dict(Var)[Var.Datasets.metric_ds[0]]}")
+        legtitle = "\n".join(legtitle)
+        legend = axes[0].legend(handles, 
+                                labels,
+                                ncols=1,    
+                                title=legtitle,
+                                title_fontsize=glob.fontsize_legend,
+                                fontsize=glob.fontsize_legend,
+                                loc=th.best_legend_pos_exclude_list(axes[0]))
+        
         plm.add_logo_in_bg_front(fig, 
                                  logo_path=glob.logo_pth,
                                  position=glob.logo_position,
                                  size=glob.logo_size)
         plt.tight_layout()
-        return None
+        return fig
 
     def diff_mapplot(self, metric: str, **kwargs):
         """
         Create a pairwise mapplot of the difference between the validations, for a metric. Difference is other - reference
+        Only works when temporal validations gett compared.
 
         Parameters
         ----------
@@ -632,7 +681,8 @@ class QA4SMComparison:
             plotting keyword arguments
         """
         self.perform_checks(overlapping=True, union=True, pairwise=True)
-        df = self._get_pairwise(metric=metric, add_stats=False).dropna()
+        df, __builtins__ = self._get_pairwise(metric=metric, add_stats=False)
+        df = df.dropna()
         Metric = QA4SMMetric(metric)
         um = glob._metric_description[metric].format(
             glob.get_metric_units(self.ref['short_name']))
@@ -656,6 +706,89 @@ class QA4SMComparison:
                                 position=glob.logo_position,
                                 size=glob.logo_size)
         plt.close(fig)
+        return fig
+
+    def diff_timeplot(self, metric: str, **kwargs):
+        """
+        Create a pairwise timeplot of the difference between the validations, for a metric. Difference is other - reference
+        Only works when spatial validations get compared.
+
+        Parameters
+        ----------
+        metric: str
+            metric from the .nc result file attributes that the plot is based on
+        **kwargs : kwargs
+            plotting keyword arguments
+        """
+        self.perform_checks(pairwise=True)
+        #df, ci = self._get_pairwise(metric=metric, return_cis=True)
+        #CI was turned off when multi-combo was introduced
+        df, ci = self._get_pairwise(metric=metric, return_cis=True)
+
+        # prepare axis name
+        Metric = QA4SMMetric(metric)
+        ref_ds = self.ref['short_name']
+
+        parts = [glob._metric_name[metric]]
+        label = "{}".format(*parts)
+
+        if len(df.columns) <= 6:
+            figsize = (glob.ts_figwidth, glob.ts_figheight_per_ax*len(df.columns))
+        else:
+            ax_per_col = 5
+            n_col = (1+(len(df.columns)-1)//ax_per_col)
+            figsize = (glob.ts_figwidth*np.sqrt(n_col), glob.ts_figheight_per_ax * ax_per_col)
+
+        id_vars = "date_time"
+        df.columns = [lbl.split("\n")[0] for lbl in df.columns]
+        rename_dict = {key:value.split("\n")[0] for key, value in 
+                       zip([" - ".join(re.findall(r"Val([a-zA-Z0-9])", lbl)) for lbl in df.columns], df.columns)}
+        ci = {rename_dict.get(key, key): value for key, value in ci.items()} if ci else None
+        fig, axes = plm.timeplot(df,
+                                 ci=ci,
+                                metric=metric,
+                                ref_short=self.ref['short_name'],
+                                figsize=figsize,
+                                label=label)
+        
+        title_plot = f"Timeseries of the difference in {Metric.pretty_name} " \
+            f"against the reference {th.get_dataset_dict(next(self.compared[0]._iter_vars()))[self.compared[0].datasets.ref_id]}"
+        th.set_wrapped_title(fig, axes[0], title_plot)
+
+        handles, labels = axes[0].get_legend_handles_labels()
+        legtitle = [f"(Ref.) {self.compared[0].datasets.ref_id}: {th.get_dataset_dict(next(self.compared[0]._iter_vars()))[self.compared[0].datasets.ref_id]}"]
+        if self.single_image:
+            for i, img in enumerate(self.compared):
+                for i, Var in enumerate(img._iter_vars(type="metric", filter_parms={"metric": metric})):
+                    if Var.ref_ds[0] != 0:  # skip if not the reference dataset
+                        continue
+                    else:
+                        legtitle.append(f"(Val{i}) {Var.metric_ds[0]}: {th.get_dataset_dict(Var)[Var.metric_ds[0]]}")
+        else:
+            for i, img in enumerate(self.compared):
+                for Var in img._iter_vars(type="metric", filter_parms={"metric": metric}):
+                    if Var.ref_ds[0] != 0:  # skip if not the reference dataset
+                        continue
+                    else:
+                        legtitle.append(f"(Val{i}) {Var.Datasets.metric_ds[0]}: {th.get_dataset_dict(Var)[Var.Datasets.metric_ds[0]]}")
+        legtitle = "\n".join(legtitle)
+        legend = axes[0].legend(handles, 
+                                labels,
+                                ncols=1,    
+                                title=legtitle,
+                                title_fontsize=glob.fontsize_legend,
+                                fontsize=glob.fontsize_legend,
+                                loc=th.best_legend_pos_exclude_list(axes[0],
+                                                                    forbidden_locs=glob.leg_loc_forbidden+[glob.leg_loc_dict["upper right"]]))
+        # Set Axes ylim to be calculated automatically for difference timeplot
+        axes[-1].set_ylim(auto=True)
+        axes[-1].autoscale(axis='y')
+        plm.add_logo_in_bg_front(fig, 
+                                logo_path=glob.logo_pth,
+                                position=glob.logo_position,
+                                size=glob.logo_size)
+        plt.close(fig)
+
         return fig
 
     def wrapper(self, method: str, metric=None, **kwargs):

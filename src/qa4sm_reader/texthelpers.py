@@ -122,7 +122,8 @@ def get_dataset_dict(Var, type="legend") -> dict:
     Var : QA4SMMetricVariable
         Var in the image to make the map for.
     type: str, optional
-        Determines wheter short names or pretty names are listed in the resulting dictionary
+        Determines wheter short names or pretty names are listed in the resulting dictionary,
+        or alternatively not the whole list is returned but only a subset important for tc naming
 
     Returns
     -------
@@ -135,8 +136,18 @@ def get_dataset_dict(Var, type="legend") -> dict:
     elif type=="save_name":
         dataset_ref = {Var.Datasets.ref_id:f"{Var.Datasets.ref["short_name"]}"}
         dataset_others = {Var.Datasets.others_id[i]:f"{Var.Datasets.others[i]["short_name"]}" for i in range(len(Var.Datasets.others))}
+    elif type in ["filename", "name"]:
+        datasets = [int(i) for i in re.findall(r"\d+(?:\.\d+)?(?=\s*-)", Var.varname)]
 
+        if type=="name":
+            dataset_ref = {Var.Datasets.ref_id:f"{Var.Datasets.ref["pretty_name"]}"}
+            dataset_others = {Var.Datasets.others_id[i]:f"{Var.Datasets.others[i]["pretty_name"]}" for i in range(len(Var.Datasets.others))}          
+        elif type=="filename":
+            dataset_ref = {Var.Datasets.ref_id:f"{Var.Datasets.ref["short_name"]}"}
+            dataset_others = {Var.Datasets.others_id[i]:f"{Var.Datasets.others[i]["short_name"]}" for i in range(len(Var.Datasets.others))}        
+            
     d = dataset_ref | dataset_others
+
     # Append version number if there are multiple datasets with the same pretty name
     groups = {}
     for k, v in (d).items():
@@ -145,10 +156,15 @@ def get_dataset_dict(Var, type="legend") -> dict:
     for i in groups.keys():
         if len(groups[i])>1: 
             for j in groups[i]:
-                if type=="legend":
+                if type in ["legend", "name"]:
                     d[j] = d[j]+f" ({Var.Datasets.dataset_metadata(j)[1]["pretty_version"]})"
-                elif type=="save_name":
+                elif type in ["save_name", "filename"]:
                     d[j] = d[j]+f"_({Var.Datasets.dataset_metadata(j)[1]["pretty_version"]})"
+    if type in ["filename", "name"]:
+        for key in list(d.keys()):
+            if key not in datasets:
+                d.pop(key)
+
     return d
 
 def get_legend_title(Var) -> str:
@@ -203,6 +219,36 @@ def append_legend_title(fig, ax, Var, loc=None) -> tuple:
         legend_title = legend.get_title().get_text()+"\n"+get_legend_title(Var)
     else:
         legend_title = get_legend_title(Var)
+    matched_labels = []
+    title_parts = legend_title.split("\n")
+    for sub in [legend.texts[i]._text for i in range(len(legend.texts))]:
+        # Find the index of the first element starting with the substring
+        match_idx = next(
+            (i for i, text in enumerate(title_parts) if text.startswith(sub)), None
+        )
+        if match_idx is not None:
+            # Pop the matching text and store it
+            popped_text = title_parts.pop(match_idx)
+            matched_labels.append(popped_text)
+        else:
+            matched_labels.append(sub)
+    for text_obj, label in zip(legend.get_texts(), matched_labels):
+        text_obj.set_text(label)
+    legend_title = "\n".join(title_parts)
+    if sum(np.sort([len(i._text) for i in legend.get_texts()])[-legend._ncols:]) > 30: # Checks if legend entries too long
+        #if too long only one column
+        old = legend
+        handles = old.legend_handles
+        labels = [t.get_text() for t in old.get_texts()]
+        title = old.get_title().get_text()
+
+        legend = ax.legend(
+            handles, labels,
+            ncols=1,                                  
+            title=title,
+            title_fontsize=old.get_title().get_fontsize(),
+            fontsize=old.get_texts()[0].get_fontsize(),
+            frameon=old.get_frame_on())
 
     # Change Size to same as rest of legend
     if len(legend.legend_handles) == 0:
@@ -216,6 +262,7 @@ def append_legend_title(fig, ax, Var, loc=None) -> tuple:
         legend.set_loc(best_loc_with_title)
     else:
         legend.set_loc(loc)
+
     return fig, ax
 
 def smart_suptitle(fig, pad=globals.fontsize_title/1.5):
@@ -242,11 +289,13 @@ def smart_suptitle(fig, pad=globals.fontsize_title/1.5):
 
     if top_positions:
         y = max(top_positions) + pad/(72*fig.get_figheight())
-        y = min(y, 0.99) # So Suptitle always in Figure
+        # y = min(y, 0.99) # So Suptitle always in Figure
     else:
         y = 0.99  # fallback if no axes
     # get center of axes or average of centers if multiple axes
-    x = np.mean([(ax.get_position().x0+ax.get_position().x1)/2 for ax in fig.get_axes()[:globals.n_col_agg]])
+    ax_l = [ax.get_position().x0 for ax in fig.get_axes()]
+    ax_r = [ax.get_position().x1 for ax in fig.get_axes()]
+    x = (min(ax_l) + max(ax_r))/2
 
     return x, y
 
