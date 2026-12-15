@@ -170,7 +170,16 @@ class QA4SMPlotter:
             parts.extend([d[mds[0]]])
         elif type == 'mapplot_tc':
             parts.extend([d[mds[0]]])
-            for dss in Var.other_dss:
+            
+            # Title fix for TC mapplots: when mds in other_dss, replace with ref.
+            # Will not work when all combinations also without sref are to be calculated in the future
+            other_dss = list(Var.other_dss)
+            if mds in other_dss:
+                idx = other_dss.index(mds)
+                other_dss.pop(idx)
+                other_dss.insert(idx, ref)
+            
+            for dss in other_dss:
                 parts.extend([d[dss[0]]])
 
         return parts
@@ -1714,6 +1723,9 @@ class QA4SMPlotter:
         2. Boxplot by Koeppen-Geiger climate classification
         3. Boxplot by instrument depth and soil type (granularity)
 
+        The plots in globals.out_metadata_plots_skip_merged are not created
+        when the ISMN sensors of each station were merged.
+
         Parameters
         ----------
         metric : str
@@ -1737,7 +1749,11 @@ class QA4SMPlotter:
         if not period:  #$$
             return filenames
 
+        sensors_merged = self.img.ismn_sensors_merged
+
         for meta_type, meta_keys in globals.out_metadata_plots.items():
+            if sensors_merged and meta_type in globals.out_metadata_plots_skip_merged:
+                continue
             try:
                 # the presence of instrument_depth in the out file depends on the ismn release version
                 if all(meta_key in self.img.metadata.keys()

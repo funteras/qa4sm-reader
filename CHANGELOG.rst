@@ -5,6 +5,18 @@ Changelog
 Unreleased changes in master branch
 ===================================
 
+Version 0.12.4
+==============
+- Skip the FRM classification and instrument depth/soil type metadata plots
+  when the ISMN sensors were merged (global attribute
+  ``val_dc_ismn_sensor_merging{i}``)
+
+Version 0.12.3
+==============
+- Add timeseries plots for spatial validation
+- Fix triple collocation plot titles and status filenames
+- Exclude metadata-plots for triple collocation metrics
+
 Version 0.12.2
 ==============
 - Add Zarr-file creation to netcdf_transcription.py
